@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Платформер: прыгай и собирай</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+        body {
+            min-height: 100vh;
+            background: linear-gradient(145deg, #0a2f3a 0%, #0a1f2a 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Segoe UI', 'Courier New', monospace;
+        }
+        .game-container {
+            background: #1e3e3f;
+            padding: 12px 20px 20px 20px;
+            border-radius: 48px 48px 32px 32px;
+            box-shadow: 0 20px 30px rgba(0,0,0,0.4), inset 0 1px 3px rgba(255,255,255,0.2);
+        }
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 20px;
+            box-shadow: 0 8px 18px rgba(0,0,0,0.5);
+            cursor: pointer;
+        }
+        .info-panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-top: 14px;
+            padding: 8px 20px;
+            background: #071e24c9;
+            backdrop-filter: blur(3px);
+            border-radius: 60px;
+            color: #f9e7c2;
+            text-shadow: 0 2px 2px black;
+            font-weight: bold;
+        }
+        .score-box, .best-box {
+            background: #00000066;
+            padding: 4px 16px;
+            border-radius: 40px;
+            font-size: 1.4rem;
+            letter-spacing: 1px;
+        }
+        .score-box span, .best-box span {
+            font-size: 1rem;
+            color: #ffde9c;
+        }
+        .restart-btn {
+            background: #ffb347;
+            border: none;
+            font-weight: bold;
+            font-size: 1.1rem;
+            padding: 5px 20px;
+            border-radius: 40px;
+            font-family: monospace;
+            cursor: pointer;
+            transition: 0.1s linear;
+            color: #1f2f2c;
+            box-shadow: 0 3px 0 #a05e15;
+        }
+        .restart-btn:active {
+            transform: translateY(2px);
+            box-shadow: 0 1px 0 #a05e15;
+        }
+        .controls {
+            text-align: center;
+            margin-top: 12px;
+            font-size: 0.8rem;
+            color: #cbddd6;
+            background: #0b2c2be0;
+            width: fit-content;
+            margin-left: auto;
+            margin-right: auto;
+            padding: 4px 18px;
+            border-radius: 60px;
+        }
+        @media (max-width: 520px) {
+            .score-box, .best-box { font-size: 1rem; padding: 2px 12px; }
+            .restart-btn { padding: 3px 16px; font-size: 0.9rem; }
+        }
+    </style>
+</head>
+<body>
+<div>
+    <div class="game-container">
+        <canvas id="gameCanvas" width="800" height="500"></canvas>
+        <div class="info-panel">
+            <div class="score-box">🍎 <span>ОЧКИ</span> <span id="scoreValue">0</span></div>
+            <div class="best-box">🏆 <span>РЕКОРД</span> <span id="bestValue">0</span></div>
+            <button class="restart-btn" id="restartButton">⚡ НОВАЯ ИГРА</button>
+        </div>
+        <div class="controls">
+            🎮  [ → ]  [ ← ]  или  A / D   |   ПРОБЕЛ / ↑  — прыжок
+        </div>
+    </div>
+</div>
+
+<script>
+    (function(){
+        // ---------- НАСТРОЙКИ ----------
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // МИР
+        const W = 800, H = 500;
+        const GRAVITY = 0.65;
+        const JUMP_POWER = -11;
+        
+        // Игрок
+        const PLAYER_WIDTH = 28;
+        const PLAYER_HEIGHT = 28;
+        let player = {
+            x: 70,
+            y: 0,
+            vx: 0,
+            vy: 0,
+            width: PLAYER_WIDTH,
+            height: PLAYER_HEIGHT,
+            grounded: false,
+            faceRight: true
+        };
+        
+        // Платформы (статические)
+        // Формат: { x, y, w, h }
+        const platforms = [
+            { x: 0, y: H - 40, w: 160, h: 40 },          // стартовая земля слева
+            { x: 220, y: H - 80, w: 100, h: 28 },
+            { x: 380, y: H - 130, w: 90, h: 28 },
+            { x: 540, y: H - 180, w: 100, h: 28 },
+            { x: 700, y: H - 220, w: 80, h: 28 },
+            { x: 620, y: H - 290, w: 70, h: 28 },
+            { x: 460, y: H - 340, w: 90, h: 28 },
+            { x: 280, y: H - 390, w: 100, h: 28 },
+            { x: 100, y: H - 440, w: 70, h: 28 },
+            { x: 0, y: H - 480, w: 60, h: 28 }           // высокая платформа слева вверху
+        ];
+        
+        // Собираемые монеты (яблоки/звезды)
+        let coins = [];
+        const COIN_RADIUS = 8;
+        let score = 0;
+        let bestScore = 0;
+        
+        // Флаги управления
+        const keys = {
+            ArrowLeft: false, ArrowRight: false,
+            KeyA: false, KeyD: false,
+            Space: false, ArrowUp: false
+        };
+        let canJump = true;     // для предотвращения спама прыжка в одном кадре
+        
+        // Камера (следим за игроком, но не выходим за границы мира)
+        let cameraX = 0;
+        const WORLD_LIMIT_LEFT = 0;
+        const WORLD_LIMIT_RIGHT = 1200;   // максимальная координата правого края (чтобы не уйти бесконечно)
+        
+        // Инициализация рекорда из localStorage
+        try {
+            const saved = localStorage.getItem('platformer_best');
+            if(saved && !isNaN(parseInt(saved))) bestScore = parseInt(saved);
+        } catch(e) { /* тихо */ }
+        document.getElementById('bestValue').innerText = bestScore;
+        
+        // ---------- ФУНКЦИИ ----------
+        function generateCoins() {
+            coins = [];
+            // для каждой платформы добавим 0-2 монетки сверху (кроме слишком узких)
+            for(let plat of platforms) {
+                let coinCount = (plat.w > 55) ? 2 : 1;
+                if(plat.w < 45) coinCount = 1;
+                // не спамим на одной платформе слишком много
+                let spacing = plat.w / (coinCount+1);
+                for(let i=1; i<=coinCount; i++) {
+                    let coinX = plat.x + i * spacing - COIN_RADIUS;
+                    // чтобы монета не вылезала за края
+                    coinX = Math.min(plat.x + plat.w - COIN_RADIUS - 2, Math.max(plat.x + 5, coinX));
+                    let coinY = plat.y - COIN_RADIUS - 2;
+                    coins.push({
+                        x: coinX,
+                        y: coinY,
+                        r: COIN_RADIUS,
+                        collected: false
+                    });
+                }
+            }
+            // добавим пару воздушных монет между платформами (для интереса)
+            coins.push({ x: 310, y: H-115, r: COIN_RADIUS, collected: false });
+            coins.push({ x: 650, y: H-245, r: COIN_RADIUS, collected: false });
+            coins.push({ x: 520, y: H-365, r: COIN_RADIUS, collected: false });
+        }
+        
+        // Сброс игры (полное обнуление)
+        function restartGame() {
+            score = 0;
+            document.getElementById('scoreValue').innerText = "0";
+            player = {
+                x: 70,
+                y: 0,
+                vx: 0,
+                vy: 0,
+                width: PLAYER_WIDTH,
+                height: PLAYER_HEIGHT,
+                grounded: false,
+                faceRight: true
+            };
+            // устанавливаем y игрока на ближайшую платформу сверху
+            let startPlatform = platforms.find(p => p.x <= player.x+PLAYER_WIDTH && p.x+p.w >= player.x);
+            if(!startPlatform) startPlatform = platforms[0];
+            player.y = startPlatform.y - PLAYER_HEIGHT;
+            player.vy = 0;
+            player.vx = 0;
+            // перегенерируем монеты
+            generateCoins();
+            // сброс прыжкового флага
+            canJump = true;
+            // камера
+            cameraX = 0;
+            // обновляем отображение рекорда (возможно изменился где-то)
+            document.getElementById('bestValue').innerText = bestScore;
+        }
+        
+        // Проверка коллизии игрока с платформами (возвращает корректирующую дельту Y)
+        function handlePlatformCollision() {
+            player.grounded = false;
+            // старый прямоугольник игрока
+            let oldBottom = player.y + player.height;
+            // применяем движение по X и Y отдельно для стабильности
+            // Сначала горизонталь
+            player.x += player.vx;
+            // столкновения по X
+            for(let plat of platforms) {
+                if(player.x < plat.x + plat.w && player.x + player.width > plat.x &&
+                   player.y + player.height > plat.y && player.y < plat.y + plat.h) {
+                    // сдвиг по X
+                    let overlapLeft = (player.x + player.width) - plat.x;
+                    let overlapRight = (plat.x + plat.w) - player.x;
+                    if(overlapLeft > 0 && overlapLeft < overlapRight) {
+                        player.x = plat.x - player.width;
+                    } else if(overlapRight > 0 && overlapRight <= overlapLeft) {
+                        player.x = plat.x + plat.w;
+                    }
+                }
+            }
+            
+            // Вертикаль
+            player.y += player.vy;
+            for(let plat of platforms) {
+                if(player.x < plat.x + plat.w && player.x + player.width > plat.x &&
+                   player.y + player.height > plat.y && player.y < plat.y + plat.h) {
+                    // падение сверху
+                    if(player.vy >= 0 && (player.y + player.height - player.vy) <= plat.y + 12) {
+                        player.y = plat.y - player.height;
+                        player.vy = 0;
+                        player.grounded = true;
+                        canJump = true;
+                    } 
+                    // удар головой снизу
+                    else if(player.vy < 0) {
+                        player.y = plat.y + plat.h;
+                        player.vy = 0;
+                    }
+                }
+            }
+            
+            // ограничение выхода за пол (дно)
+            if(player.y + player.height > H) {
+                player.y = H - player.height;
+                player.vy = 0;
+                player.grounded = true;
+                canJump = true;
+            }
+            // если упал выше верхней границы (чрезвычайно)
+            if(player.y < 0) {
+                player.y = 0;
+                if(player.vy < 0) player.vy = 0;
+            }
+            
+            // крайние границы мира по горизонтали
+            if(player.x < WORLD_LIMIT_LEFT) player.x = WORLD_LIMIT_LEFT;
+            if(player.x + player.width > WORLD_LIMIT_RIGHT) {
+                player.x = WORLD_LIMIT_RIGHT - player.width;
+            }
+        }
+        
+        // Сбор монет
+        function collectCoins() {
+            for(let i=0; i<coins.length; i++) {
+                const c = coins[i];
+                if(c.collected) continue;
+                // коллизия круг-прямоугольник (приближённо)
+                const playerCenterX = player.x + player.width/2;
+                const playerCenterY = player.y + player.height/2;
+                const dx = playerCenterX - (c.x + c.r);
+                const dy = playerCenterY - (c.y + c.r);
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                if(dist < c.r + Math.min(player.width, player.height)/1.8) {
+                    c.collected = true;
+                    score++;
+                    document.getElementById('scoreValue').innerText = score;
+                    // обновление рекорда
+                    if(score > bestScore) {
+                        bestScore = score;
+                        document.getElementById('bestValue').innerText = bestScore;
+                        try { localStorage.setItem('platformer_best', bestScore); } catch(e) {}
+                    }
+                }
+            }
+        }
+        
+        // Управление вводом (прыжок, ускорение)
+        function handleInput() {
+            let move = 0;
+            if(keys.ArrowLeft || keys.KeyA) move = -1;
+            if(keys.ArrowRight || keys.KeyD) move = 1;
+            const ACC = 0.7;
+            const MAX_SPEED = 5.2;
+            player.vx += move * ACC;
+            if(Math.abs(player.vx) > MAX_SPEED) player.vx = Math.sign(player.vx) * MAX_SPEED;
+            // трение о воздух/землю
+            if(player.grounded) {
+                player.vx *= 0.92;
+            } else {
+                player.vx *= 0.99;
+            }
+            if(Math.abs(player.vx) < 0.2) player.vx = 0;
+            
+            // прыжок
+            let jumpRequest = (keys.Space || keys.ArrowUp);
+            if(jumpRequest && player.grounded && canJump) {
+                player.vy = JUMP_POWER;
+                player.grounded = false;
+                canJump = false;
+                // маленькая задержка для повторного прыжка (блокируем в том же кадре)
+                setTimeout(() => { if(!player.grounded) canJump = false; }, 50);
+            }
+            // если отжали кнопку прыжка, разрешаем новый прыжок только после приземления (grounded установит true)
+            if(!jumpRequest) {
+                // флаг сбрасывается в grounded, но для надежности
+            }
+            // чтобы не прыгал бесконечно если зажата кнопка
+            if(jumpRequest && !player.grounded) canJump = false;
+            if(player.grounded) canJump = true;
+            
+            // анимация поворота спрайта
+            if(move !== 0) player.faceRight = (move > 0);
+        }
+        
+        // Обновление камеры: центр по игроку
+        function updateCamera() {
+            let targetCam = player.x + player.width/2 - W/2;
+            targetCam = Math.min(targetCam, WORLD_LIMIT_RIGHT - W);
+            targetCam = Math.max(targetCam, WORLD_LIMIT_LEFT);
+            cameraX = targetCam;
+        }
+        
+        // Рисование всего
+        function draw() {
+            ctx.clearRect(0, 0, W, H);
+            // фон с градиентом и облаками
+            const grad = ctx.createLinearGradient(0, 0, 0, H);
+            grad.addColorStop(0, "#b7e0ff");
+            grad.addColorStop(0.7, "#dcf5b0");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, W, H);
+            // облака
+            ctx.fillStyle = "#ffffffc0";
+            ctx.shadowBlur = 0;
+            ctx.beginPath();
+            ctx.ellipse(120 - cameraX*0.3, 45, 45, 35, 0, 0, Math.PI*2);
+            ctx.ellipse(170 - cameraX*0.3, 35, 55, 40, 0, 0, Math.PI*2);
+            ctx.ellipse(230 - cameraX*0.3, 48, 40, 32, 0, 0, Math.PI*2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(620 - cameraX*0.2, 80, 60, 45, 0, 0, Math.PI*2);
+            ctx.ellipse(690 - cameraX*0.2, 70, 45, 38, 0, 0, Math.PI*2);
+            ctx.fill();
+            
+            // рисуем платформы (деревянный стиль)
+            for(let plat of platforms) {
+                const x = plat.x - cameraX;
+                if(x + plat.w < 0 || x > W) continue;
+                ctx.shadowBlur = 3;
+                ctx.shadowColor = "#2e2b1f";
+                ctx.fillStyle = "#b97f48";
+                ctx.fillRect(x, plat.y, plat.w, plat.h);
+                ctx.fillStyle = "#9b5e2e";
+                ctx.fillRect(x, plat.y, plat.w, 6);
+                ctx.fillStyle = "#d6955c";
+                ctx.fillRect(x+4, plat.y+4, plat.w-8, 5);
+                ctx.fillStyle = "#7c4a28";
+                for(let i=0;i<3;i++) ctx.fillRect(x+8+i*12, plat.y+12, 4, plat.h-18);
+                ctx.fillStyle = "#efc48c";
+                ctx.fillRect(x+2, plat.y+plat.h-8, plat.w-4, 5);
+            }
+            
+            // рисуем монетки (золотые звездочки/колечки)
+            for(let c of coins) {
+                if(c.collected) continue;
+                const coinX = c.x - cameraX;
+                if(coinX + c.r*2 < 0 || coinX > W) continue;
+                ctx.shadowBlur = 6;
+                ctx.shadowColor = "#daa520";
+                ctx.beginPath();
+                ctx.arc(coinX + c.r, c.y + c.r, c.r, 0, Math.PI*2);
+                ctx.fillStyle = "#FFD966";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(coinX + c.r, c.y + c.r, c.r-2, 0, Math.PI*2);
+                ctx.fillStyle = "#FFB347";
+                ctx.fill();
+                ctx.fillStyle = "#FF8C42";
+                ctx.font = `${c.r+4}px monospace`;
+                ctx.fillText("✦", coinX + c.r-5, c.y + c.r+4);
+            }
+            
+            // рисуем игрока (весёлый платформер)
+            const playerDrawX = player.x - cameraX;
+            ctx.shadowBlur = 4;
+            ctx.shadowColor = "rgba(0,0,0,0.3)";
+            // тело
+            ctx.fillStyle = "#3c9eff";
+            ctx.beginPath();
+            ctx.roundRect(playerDrawX, player.y, player.width, player.height, 7);
+            ctx.fill();
+            ctx.fillStyle = "#ffc107";
+            ctx.beginPath();
+            ctx.roundRect(playerDrawX+4, player.y+4, 6, 8, 3);
+            ctx.roundRect(playerDrawX+player.width-10, player.y+4, 6, 8, 3);
+            ctx.fill();
+            // глаза
+            ctx.fillStyle = "#FFFFFF";
+            ctx.beginPath();
+            ctx.arc(playerDrawX + (player.faceRight ? 20 : 8), player.y+12, 5, 0, Math.PI*2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(playerDrawX + (player.faceRight ? 8 : 20), player.y+12, 5, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#1f2e3a";
+            ctx.beginPath();
+            ctx.arc(playerDrawX + (player.faceRight ? 21 : 9), player.y+13, 2.5, 0, Math.PI*2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(playerDrawX + (player.faceRight ? 9 : 21), player.y+13, 2.2, 0, Math.PI*2);
+            ctx.fill();
+            // улыбка
+            ctx.beginPath();
+            ctx.arc(playerDrawX+player.width/2, player.y+20, 9, 0.05, Math.PI - 0.05);
+            ctx.strokeStyle = "#3b2c1f";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            // рюкзак/капюшон
+            ctx.fillStyle = "#f4a261";
+            ctx.fillRect(playerDrawX+player.width-10, player.y+16, 8, 12);
+            
+            // индикатор прыжка/заземления (искорки)
+            if(player.grounded) {
+                ctx.fillStyle = "#ffee99";
+                ctx.beginPath();
+                ctx.arc(playerDrawX+player.width-6, player.y+player.height-4, 3, 0, Math.PI*2);
+                ctx.fill();
+            }
+            ctx.shadowBlur = 0;
+            
+            // сообщение о победе? нет, просто собираем монетки
+            if(coins.filter(c=>!c.collected).length === 0 && coins.length > 0) {
+                ctx.font = "bold 20monospace";
+                ctx.fillStyle = "#4b2f14";
+                ctx.shadowBlur = 0;
+                ctx.fillText("✨ ВСЕ СОБРАНЫ! ✨", W/2-110, 50);
+            }
+        }
+        
+        // вспомогательный roundRect
+        if(!CanvasRenderingContext2D.prototype.roundRect) {
+            CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+                if (w < 2 * r) r = w / 2;
+                if (h < 2 * r) r = h / 2;
+                this.moveTo(x+r, y);
+                this.lineTo(x+w-r, y);
+                this.quadraticCurveTo(x+w, y, x+w, y+r);
+                this.lineTo(x+w, y+h-r);
+                this.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+                this.lineTo(x+r, y+h);
+                this.quadraticCurveTo(x, y+h, x, y+h-r);
+                this.lineTo(x, y+r);
+                this.quadraticCurveTo(x, y, x+r, y);
+                return this;
+            };
+        }
+        
+        // Основной игровой цикл
+        let lastTimestamp = 0;
+        function gameLoop() {
+            handleInput();
+            // гравитация
+            player.vy += GRAVITY;
+            // максимальная скорость падения
+            if(player.vy > 14) player.vy = 14;
+            handlePlatformCollision();
+            collectCoins();
+            updateCamera();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // обработчики клавиш
+        function handleKeyDown(e) {
+            let code = e.code;
+            if(keys.hasOwnProperty(code)) {
+                keys[code] = true;
+                e.preventDefault();
+            }
+            // дополнительные буквы A/D (KeyA, KeyD уже есть)
+            if(code === 'Space' || code === 'ArrowUp' || code === 'ArrowLeft' || code === 'ArrowRight') {
+                e.preventDefault();
+            }
+        }
+        
+        function handleKeyUp(e) {
+            let code = e.code;
+            if(keys.hasOwnProperty(code)) {
+                keys[code] = false;
+                e.preventDefault();
+            }
+            if(code === 'Space') {
+                // отжали пробел, разрешаем прыжок после приземления (флаг обновится)
+                canJump = player.grounded;
+            }
+        }
+        
+        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keyup', handleKeyUp);
+        document.getElementById('restartButton').addEventListener('click', () => {
+            restartGame();
+        });
+        // блокировка скролла при стрелках
+        canvas.addEventListener('touchstart', (e) => e.preventDefault());
+        
+        // ИНИЦИАЛИЗАЦИЯ
+        generateCoins();
+        // установка стартовой позиции игрока над первой платформой
+        let startPlat = platforms[0];
+        player.y = startPlat.y - PLAYER_HEIGHT;
+        player.x = startPlat.x + 15;
+        player.vy = 0;
+        player.vx = 0;
+        player.grounded = true;
+        canJump = true;
+        updateCamera();
+        
+        // запуск игры
+        gameLoop();
+    })();
+</script>
+</body>
+</html>
